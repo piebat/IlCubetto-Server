@@ -13,6 +13,8 @@ then open http://127.0.0.1:5001
 import json
 import logging
 import os
+import subprocess
+import sys
 from datetime import datetime
 
 from dotenv import load_dotenv
@@ -39,7 +41,9 @@ log = logging.getLogger("app")
 app = Flask(__name__)
 
 _mqtt_thread_started = False
-_webcam_thread_started = False
+_webcam_wanted = os.environ.get("CUBETTO_ENABLE_WEBCAM") == "1"
+_webcam = None  # the running WebcamRecorder, if any
+_preview_process = None  # the preview_camera.py subprocess, if any
 
 
 def _ensure_mqtt_started():
@@ -51,18 +55,33 @@ def _ensure_mqtt_started():
 
 def _ensure_webcam_started():
     """Optional: saves a short clip around every rotation error, for later
-    review. Off by default (set CUBETTO_ENABLE_WEBCAM=1) since it needs
-    opencv-python and a camera, neither of which the MQTT-only setup
-    requires."""
-    global _webcam_thread_started
-    if _webcam_thread_started or os.environ.get("CUBETTO_ENABLE_WEBCAM") != "1":
+    review. Off by default (set CUBETTO_ENABLE_WEBCAM=1), and can also be
+    turned on/off per tester from the setup page (see `_webcam_wanted`),
+    since it needs opencv-python and a camera, neither of which the
+    MQTT-only setup requires."""
+    global _webcam, _preview_process
+    if _webcam is not None or not _webcam_wanted:
         return
     try:
         from webcam_recorder import start_webcam_recorder_thread
-        start_webcam_recorder_thread()
+        _webcam = start_webcam_recorder_thread()
     except Exception:
         log.exception("Failed to start the webcam recorder; continuing without it")
-    _webcam_thread_started = True
+        return
+    try:
+        _preview_process = subprocess.Popen([sys.executable, "preview_camera.py"])
+    except Exception:
+        log.exception("Failed to open the camera preview window; continuing without it")
+
+
+def _ensure_webcam_stopped():
+    global _webcam, _preview_process
+    if _webcam is not None:
+        _webcam.stop()
+        _webcam = None
+    if _preview_process is not None:
+        _preview_process.terminate()
+        _preview_process = None
 
 
 @app.route("/")
@@ -78,14 +97,22 @@ def index():
 @app.route("/setup")
 def setup():
     round_, order_index, user_id = user_registry.peek_next()
-    return render_template("setup.html", round=round_, slot=order_index, user_id=user_id)
+    return render_template(
+        "setup.html", round=round_, slot=order_index, user_id=user_id, webcam_wanted=_webcam_wanted,
+    )
 
 
 @app.route("/session/new", methods=["POST"])
 def session_new():
+    global _webcam_wanted
     age = request.form.get("age", "").strip()
     gender = request.form.get("gender", "").strip()
     notes = request.form.get("notes", "").strip()
+    _webcam_wanted = request.form.get("enable_camera") == "on"
+    if _webcam_wanted:
+        _ensure_webcam_started()
+    else:
+        _ensure_webcam_stopped()
 
     round_, order_index, user_id = user_registry.allocate_user()
     user_dir = os.path.join(LOG_DIR, user_id)

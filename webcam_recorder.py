@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import re
 import subprocess
 import threading
@@ -148,6 +149,20 @@ class WebcamRecorder:
         self._lock = threading.Lock()
         self._cap = None
         self._frame_size = None
+        self._stop_event = threading.Event()
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop_event.is_set()
+
+    def stop(self):
+        """Signals capture_loop and _listen_loop to exit, and releases the
+        camera device. Idempotent; safe to call even if the loop never
+        started."""
+        self._stop_event.set()
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None
 
     def _open(self) -> bool:
         cap = cv2.VideoCapture(self.camera_index)
@@ -170,7 +185,7 @@ class WebcamRecorder:
         reopen."""
         period = 1.0 / self.target_fps
         consecutive_failures = 0
-        while True:
+        while not self._stop_event.is_set():
             if self._cap is None and not self._open():
                 time.sleep(5.0)
                 continue
@@ -248,11 +263,16 @@ def _subtitle_for(live_result: dict) -> str:
 
 def _listen_loop(cam: WebcamRecorder):
     """Watches the broadcaster for the same "progress" events the dashboard
-    receives, and saves a clip whenever a rotation error is signalled."""
+    receives, and saves a clip whenever a rotation error is signalled.
+    Polls with a timeout (rather than blocking on q.get() forever) so it
+    notices cam._stop_event and exits once the camera is turned off."""
     q = broadcaster.listen()
     try:
-        while True:
-            data = q.get()
+        while not cam.stopped:
+            try:
+                data = q.get(timeout=1.0)
+            except queue.Empty:
+                continue
             if data.get("type") != "progress":
                 continue
             live_result = data.get("last_live_result")

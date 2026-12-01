@@ -20,6 +20,9 @@
   textarea { resize:vertical; min-height:70px; }
   button { margin-top:22px; width:100%; padding:11px; font-size:14.5px; font-weight:600; background:var(--accent); color:#fff; border:none; border-radius:8px; cursor:pointer; }
   button:hover { filter:brightness(1.1); }
+  .checkbox-row { display:flex; align-items:center; gap:8px; margin:18px 0 0; }
+  .checkbox-row input { width:auto; }
+  .checkbox-row label { margin:0; color:var(--text); font-size:14px; }
 </style>
 </head>
 <body>
@@ -42,6 +45,11 @@
 
       <label for="notes">Notes (optional)</label>
       <textarea id="notes" name="notes" placeholder="any relevant remarks about this tester or session"></textarea>
+
+      <div class="checkbox-row">
+        <input type="checkbox" id="enable_camera" name="enable_camera" {% if webcam_wanted %}checked{% endif %}>
+        <label for="enable_camera">Record camera clips on errors</label>
+      </div>
 
       <button type="submit">Start test session →</button>
     </form>
