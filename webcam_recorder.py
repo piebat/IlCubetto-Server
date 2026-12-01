@@ -12,15 +12,27 @@ Clips are saved next to the active tester's own logs (logs/<user_id>/clips/)
 when a session is active, or under logs/clips/ otherwise, as
 clip_<timestamp>_<kind>.mp4.
 
-Needs opencv-python (`cv2`) and a camera accessible to the process (index 0
-by default, overridable via CUBETTO_CAMERA_INDEX). If the camera cannot be
-opened, the thread logs a warning and the rest of the app keeps working
-without video capture.
+Needs opencv-python (`cv2`) and a camera accessible to the process. Which
+camera is picked, in order of priority:
+  1. CUBETTO_CAMERA_INDEX, if set -- an explicit index always wins.
+  2. CUBETTO_CAMERA_NAME (default: "FaceTime"), resolved to an index at
+     startup by asking `ffmpeg -f avfoundation -list_devices` for the
+     device list and matching by substring (case-insensitive). This is
+     needed on macOS because a camera's OpenCV index is assigned by
+     AVFoundation enumeration order, which is not guaranteed to stay the
+     same across reboots or when external cameras (e.g. a second webcam)
+     are plugged in or removed.
+  3. index 0, if neither of the above resolves (e.g. ffmpeg isn't
+     installed, or no device name matches).
+If the resulting camera cannot be opened, the thread logs a warning and the
+rest of the app keeps working without video capture.
 """
 from __future__ import annotations
 
 import logging
 import os
+import re
+import subprocess
 import threading
 import time
 from collections import deque
@@ -34,7 +46,49 @@ from session_recorder import LOG_DIR
 
 log = logging.getLogger("webcam_recorder")
 
-CAMERA_INDEX = int(os.environ.get("CUBETTO_CAMERA_INDEX", "0"))
+CAMERA_NAME = os.environ.get("CUBETTO_CAMERA_NAME", "FaceTime")
+
+
+def _resolve_camera_index() -> int:
+    """Picks the OpenCV camera index to use, see module docstring for the
+    priority order. Only consults `ffmpeg` (macOS/AVFoundation device
+    listing) when CUBETTO_CAMERA_INDEX isn't set, since an explicit index
+    always wins and ffmpeg may not be installed."""
+    env_index = os.environ.get("CUBETTO_CAMERA_INDEX")
+    if env_index is not None:
+        return int(env_index)
+
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+            capture_output=True, text=True, timeout=5,
+        ).stderr
+    except (OSError, subprocess.SubprocessError):
+        log.warning("ffmpeg not available to look up camera '%s' by name, "
+                    "defaulting to index 0", CAMERA_NAME)
+        return 0
+
+    in_video_section = False
+    for line in out.splitlines():
+        if "AVFoundation video devices" in line:
+            in_video_section = True
+            continue
+        if "AVFoundation audio devices" in line:
+            break
+        if not in_video_section:
+            continue
+        m = re.search(r"\[(\d+)\]\s+(.*?)\s*(?:\[uid:|$)", line.split("] ", 1)[-1])
+        if m and CAMERA_NAME.lower() in m.group(2).lower():
+            index = int(m.group(1))
+            log.info("Resolved camera '%s' to index %d via ffmpeg", CAMERA_NAME, index)
+            return index
+
+    log.warning("No camera matching '%s' found via ffmpeg, defaulting to index 0",
+                CAMERA_NAME)
+    return 0
+
+
+CAMERA_INDEX = _resolve_camera_index()
 BUFFER_SECONDS = float(os.environ.get("CUBETTO_CLIP_BUFFER_SECONDS", "10"))
 TARGET_FPS = float(os.environ.get("CUBETTO_CLIP_FPS", "20"))
 
